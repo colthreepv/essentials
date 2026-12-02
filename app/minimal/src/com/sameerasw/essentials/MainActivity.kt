@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private fun render() {
         content.removeAllViews()
         text("Shut-Up!", 24f)
+        text("Session limit: 30 minutes. Requires notifications and exact alarms. Settings restore after a continuous 5-second HOME visit, the deadline, or a reboot.")
         val secure = checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
         text("Write secure settings: ${if (secure) "granted" else "not granted"}")
         if (!secure) text("Grant with: adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")

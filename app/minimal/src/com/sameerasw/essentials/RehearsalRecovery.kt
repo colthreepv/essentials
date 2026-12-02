@@ -19,7 +19,7 @@ class RehearsalRecovery : BroadcastReceiver() {
             store.testResult("ABORTED: reboot during rehearsal")
         } else if (!accepts(store.rehearsalToken(), intent.getStringExtra("token"))) return
         try {
-            SettingsRecovery.restore(context)
+            SettingsRecovery.restore(context, if (boot) "boot" else "alarm")
             context.stopService(Intent(context, SessionService::class.java))
         } catch (e: Exception) {
             store.testResult("FAIL: recovery incomplete; journal retained: ${e.message}")

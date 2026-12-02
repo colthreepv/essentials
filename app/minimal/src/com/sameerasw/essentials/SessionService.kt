@@ -93,10 +93,18 @@ class SessionService : Service() {
             check(RehearsalRecovery.canSchedule(this)) { "Allow exact alarms before a rehearsal" }
             check(getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Enable session notifications before rehearsing" }
         }
+        check(RehearsalRecovery.canSchedule(this)) { "Allow exact alarms for independent recovery" }
+        check(android.os.Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) { "Allow session notifications for recovery controls" }
+        check(getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Enable session notifications" }
         val candidates = desired.keys.associateWith { read(it) ?: error("Cannot read $it") }
         val original = SnapshotPlan.merge(store.snapshot(), candidates)
         // Write-ahead journal: process death after this point still leaves recovery data.
         store.saveSnapshot(original, target)
+        val sessionTransport = listOf("global:adb_enabled", "global:adb_wifi_enabled").associateWith {
+            read(it) ?: error("Cannot back up debugging state")
+        }
+        store.saveSessionTransport(sessionTransport)
+        if (!rehearsal) SessionDeadlineReceiver.arm(this)
         if (rehearsal) {
             val token = java.util.UUID.randomUUID().toString()
             armedToken = token
@@ -108,10 +116,10 @@ class SessionService : Service() {
         }
         desired.forEach { (key, value) -> write(key, value); check(read(key) == value) { "Failed to apply $key" } }
         if (rehearsal) {
-            store.testResult("APPLIED: selected settings read back successfully; waiting for recovery")
+            store.markRehearsalApplied()
             handler.postDelayed({ if (RecoveryIdentity.matches(store.rehearsalToken(), armedToken)) {
-                runCatching { restoreSettings(); stopSelf() }.onFailure { Log.e("ShutUpSession", "Rehearsal recovery pending", it) }
-            } }, 10_000)
+                runCatching { SettingsRecovery.restore(this, "handler-fallback"); stopSelf() }.onFailure { Log.e("ShutUpSession", "Rehearsal recovery pending", it) }
+            } }, 15_000)
             return
         }
         Log.i("ShutUpSession", "Prepared target=$target; launch after settings verification")
@@ -152,13 +160,16 @@ class SessionService : Service() {
     }
     private fun read(key: String): String? = SettingsRecovery.read(this, key)
     private fun write(key: String, value: String) = SettingsRecovery.write(this, key, value)
-    private fun restoreSettings() = SettingsRecovery.restore(this)
+    private fun restoreSettings() {
+        SettingsRecovery.restore(this)
+        SessionDeadlineReceiver.cancel(this)
+    }
     private fun startNotification() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("shutup_session", "Shut-Up session", NotificationManager.IMPORTANCE_LOW))
         val restore = PendingIntent.getService(this, 0, Intent(this, SessionService::class.java).setAction("restore"), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, "shutup_session").setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("Shut-Up session active").setContentText("Return HOME for 5 seconds to restore settings")
+            .setContentTitle("Shut-Up session active").setContentText("HOME for 5 seconds to restore; maximum session 30 minutes")
             .addAction(Notification.Action.Builder(null, "Restore now", restore).build()).setOngoing(true).build()
         startForeground(41, notification)
     }
