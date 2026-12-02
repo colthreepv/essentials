@@ -22,6 +22,9 @@ class SessionService : Service() {
         fun begin(context: Context, packageName: String) {
             context.startForegroundService(Intent(context, SessionService::class.java).putExtra("target", packageName))
         }
+        fun rehearse(context: Context, packageName: String) {
+            context.startForegroundService(Intent(context, SessionService::class.java).setAction("rehearse").putExtra("target", packageName))
+        }
         fun restore(context: Context) {
             context.startForegroundService(Intent(context, SessionService::class.java).setAction("restore"))
         }
@@ -38,10 +41,20 @@ class SessionService : Service() {
             if (intent?.action == "restore") {
                 pendingLaunch?.let(handler::removeCallbacks)
                 pendingLaunch = null
+                if (store.rehearsalToken() != null) store.testResult("CANCELLED: manual restoration")
                 restoreSettings(); stopSelf(); return START_NOT_STICKY
             }
             val target = intent?.getStringExtra("target")
-            if (target != null) prepareAndLaunch(target)
+            if (target != null && store.rehearsalToken() != null) {
+                Toast.makeText(this, "Wait for the rehearsal to finish", Toast.LENGTH_LONG).show()
+                return START_STICKY
+            }
+            if (target != null && intent.action == "rehearse" && store.snapshot().isNotEmpty()) {
+                Toast.makeText(this, "Restore the active session before rehearsing", Toast.LENGTH_LONG).show()
+                return START_STICKY
+            }
+            if (target != null) prepareAndLaunch(target, intent.action == "rehearse")
+            if (store.rehearsalToken() != null) return START_STICKY
             if (store.snapshot().isEmpty()) { stopSelf(); return START_NOT_STICKY }
             if (!running) { running = true; handler.postDelayed(poll, 1000) }
         } catch (e: Exception) {
@@ -53,7 +66,8 @@ class SessionService : Service() {
         }
         return START_STICKY
     }
-    private fun prepareAndLaunch(target: String) {
+    private fun prepareAndLaunch(target: String, rehearsal: Boolean = false) {
+        var armedToken: String? = null
         pendingLaunch?.let(handler::removeCallbacks)
         pendingLaunch = null
         policy.shouldRestore(false, SystemClock.elapsedRealtime())
@@ -74,14 +88,32 @@ class SessionService : Service() {
             desired["secure:accessibility_enabled"] = "0"
         }
         check(desired.isNotEmpty()) { "Select a setting to disable" }
-        val original = store.snapshot().toMutableMap()
-        check(original.keys.all { it in setOf("global:development_settings_enabled", "secure:enabled_accessibility_services", "secure:accessibility_enabled") }) {
-            "Legacy recovery snapshot found; review it before starting"
+        if (rehearsal) {
+            check(store.snapshot().isEmpty()) { "Restore the active session before rehearsing" }
+            check(RehearsalRecovery.canSchedule(this)) { "Allow exact alarms before a rehearsal" }
+            check(getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Enable session notifications before rehearsing" }
         }
-        desired.keys.forEach { key -> if (!original.containsKey(key)) original[key] = read(key) ?: error("Cannot read $key") }
+        val candidates = desired.keys.associateWith { read(it) ?: error("Cannot read $it") }
+        val original = SnapshotPlan.merge(store.snapshot(), candidates)
         // Write-ahead journal: process death after this point still leaves recovery data.
         store.saveSnapshot(original, target)
+        if (rehearsal) {
+            val token = java.util.UUID.randomUUID().toString()
+            armedToken = token
+            val transport = listOf("global:adb_enabled", "global:adb_wifi_enabled").associateWith {
+                read(it) ?: error("Cannot back up debugging state")
+            }
+            store.armRehearsal(token, transport)
+            RehearsalRecovery.arm(this, token)
+        }
         desired.forEach { (key, value) -> write(key, value); check(read(key) == value) { "Failed to apply $key" } }
+        if (rehearsal) {
+            store.testResult("APPLIED: selected settings read back successfully; waiting for recovery")
+            handler.postDelayed({ if (RecoveryIdentity.matches(store.rehearsalToken(), armedToken)) {
+                runCatching { restoreSettings(); stopSelf() }.onFailure { Log.e("ShutUpSession", "Rehearsal recovery pending", it) }
+            } }, 10_000)
+            return
+        }
         Log.i("ShutUpSession", "Prepared target=$target; launch after settings verification")
         // Service has been started from a visible activity. The delay allows settings observers to settle.
         val launchTask = Runnable {
@@ -118,32 +150,9 @@ class SessionService : Service() {
             handler.postDelayed(this, 500)
         }
     }
-    private fun read(key: String): String? {
-        val (table, name) = key.split(":", limit = 2)
-        return when (table) {
-            "global" -> Settings.Global.getString(contentResolver, name)
-            "secure" -> Settings.Secure.getString(contentResolver, name)
-            else -> error("Unsupported journal table $table")
-        }
-    }
-    private fun write(key: String, value: String) {
-        val (table, name) = key.split(":", limit = 2)
-        check(when (table) {
-            "global" -> Settings.Global.putString(contentResolver, name, value)
-            "secure" -> Settings.Secure.putString(contentResolver, name, value)
-            else -> error("Unsupported journal table $table")
-        }) { "Cannot write $key" }
-    }
-    private fun restoreSettings() {
-        // Only restore keys owned by this minimal build. Leave unknown legacy keys journaled.
-        val backup = store.snapshot()
-        check(backup.keys.all { it in setOf("global:development_settings_enabled", "secure:enabled_accessibility_services", "secure:accessibility_enabled") }) {
-            "Legacy recovery snapshot found; review it before restoring"
-        }
-        backup.forEach { (key, value) -> write(key, value); check(read(key) == value) { "Restore verification failed: $key" } }
-        store.clearSnapshot()
-        Log.i("ShutUpSession", "Restored original settings")
-    }
+    private fun read(key: String): String? = SettingsRecovery.read(this, key)
+    private fun write(key: String, value: String) = SettingsRecovery.write(this, key, value)
+    private fun restoreSettings() = SettingsRecovery.restore(this)
     private fun startNotification() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("shutup_session", "Shut-Up session", NotificationManager.IMPORTANCE_LOW))

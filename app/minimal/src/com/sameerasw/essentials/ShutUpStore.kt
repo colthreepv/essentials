@@ -38,6 +38,21 @@ class ShutUpStore(context: Context) {
             .putString("minimal_session_target", target).commit())
     }
     fun target(): String? = prefs.getString("minimal_session_target", null)
+    fun lastTestResult(): String = prefs.getString("minimal_test_result", "No rehearsal completed")!!
+    fun testResult(value: String) { check(prefs.edit().putString("minimal_test_result", value).commit()) }
+    fun rehearsalToken(): String? = prefs.getString("minimal_test_token", null)
+    fun transportSnapshot(): Map<String, String> {
+        val json = JSONObject(prefs.getString("minimal_test_transport", "{}") ?: "{}")
+        return json.keys().asSequence().associateWith { json.getString(it) }
+    }
+    fun armRehearsal(token: String, transport: Map<String, String>) {
+        check(prefs.edit().putString("minimal_test_token", token)
+            .putString("minimal_test_transport", JSONObject(transport).toString())
+            .putString("minimal_test_result", "Pending: recovery armed").commit())
+    }
+    fun finishRehearsal(result: String) {
+        check(prefs.edit().remove("minimal_test_token").remove("minimal_test_transport").putString("minimal_test_result", result).commit())
+    }
     fun clearSnapshot() {
         check(prefs.edit().remove("shut_up_original_settings").remove("minimal_session_target").commit())
     }

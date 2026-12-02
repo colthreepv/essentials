@@ -1,6 +1,6 @@
 # Shut-Up-only fork (experimental)
 
-This build includes only app/minimal. Upstream source remains as reference but is excluded from compilation and packaging. No Island, widgets, generic automations, crash reporting, network permission, Shizuku integration or root integration are included.
+This build includes only app/minimal. Upstream source remains as reference but is excluded from compilation and packaging. No Island, widgets, generic automations, crash reporting, network permission, Shizuku execution backend or root execution backend are included.
 
 ## Compatibility
 
@@ -13,12 +13,20 @@ Package: com.sameerasw.essentials. MainActivity, the launcher aliases and ShutUp
 - A foreground service runs only during a protected session, with a silent session notification and Restore now action.
 - Automatic restore requires an unlocked, continuous HOME visit for five seconds. Biometric UI and other apps do not trigger restore. Elsewhere use Restore now.
 - USB/wireless-debugging disabling rules are rejected, rather than risking the connection. The app never explicitly changes either debugging setting. Vendor reactions to switching developer options still require physical-device testing.
-- No root or Shizuku is used in this scoped implementation. WRITE_SECURE_SETTINGS and Usage Access must be granted.
+- No root or Shizuku is used for changing settings; the optional diagnostics can query a live Shizuku binder and report its shell/root UID. WRITE_SECURE_SETTINGS and Usage Access must be granted.
 
 ## Verification boundary
 
-Built on PC; four pure Kotlin session-policy tests pass. NOT installed or tested on the phone. Successful authenticated TrueMoney opening and reopening are unverified. Existing full Essentials could not reliably observe the return-to-launcher event on this phone; the new independent session implementation logs its query result but does not establish that Android event delivery now works.
+Built on PC; eleven pure Kotlin policy/snapshot/identity tests pass. NOT installed or tested on the phone. Successful authenticated TrueMoney opening and reopening are unverified. Existing full Essentials could not reliably observe the return-to-launcher event on this phone; the new independent session implementation logs its query result but does not establish that Android event delivery now works.
 
 Before a phone test: capture launcher placement; preserve current signed APK/configuration; verify installed signer; arm independent timed recovery; use update-in-place; test authenticated opening, biometric challenge, quick reentry and native restoration; verify original settings and launcher layout. Restore session journal if needed. Do not call the financial functionality working based on a logged-out home screen.
 
 Build: .\gradlew.bat :app:assembleDebug :app:testDebugUnitTest
+
+## Diagnostics and rehearsal
+
+Diagnostics show effective permissions, recent usage-event delivery, current settings, recovery journal, own notification availability, exact-alarm availability and optional Shizuku binder/permission/UID. Shizuku UID2000 is shell/ADB, not root; UID0 identifies root. Shizuku is not required for the direct Write Secure Settings path. No NotificationListener reads other applications' notifications.
+
+A user-confirmed rehearsal really changes the chosen rule for approximately ten seconds without launching TrueMoney. It refuses to overlap an active journal and requires secure settings, Usage Access, visible session notifications and exact-alarm permission. Before mutations it journals originals, stores the original ADB/wireless flags in a separate test-only journal and arms an Android exact alarm. The alarm receiver is independent of the session service/ADB/Shizuku; a matching-token in-process callback is a second recovery path. Android force-stop cancels scheduled alarms; timing and vendor behavior still require physical-device verification. Reboot during a rehearsal is handled after BOOT_COMPLETED. A failed restore retains recovery data; PASS means applied settings were read back and original values verified, not that authenticated TrueMoney works.
+
+Existing Essentials-owned pinned shortcut IDs can be inspected and explicitly refreshed without a new pin request. Direct TrueMoney app icons bypass this app. Launcher coordinates/folders cannot be obtained from Android ShortcutManager; no code moves icons. Existing rule preferences are reused in place; no automatic shortcut rewrites occur on opening the app.

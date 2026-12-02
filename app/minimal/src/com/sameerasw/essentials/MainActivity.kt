@@ -39,7 +39,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         render()
-        publishShortcuts()
+
     }
 
     private fun render() {
@@ -56,6 +56,9 @@ class MainActivity : Activity() {
             try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
             catch (_: Exception) { toast("Unable to open usage access settings") }
         }
+        button("Diagnostics and rehearsal") { startActivity(Intent(this, DiagnosticsActivity::class.java)) }
+        button("Refresh shortcuts") { publishShortcuts(); render() }
+        shortcutAudit()
         button("Restore now") { SessionService.restore(this) }
         val saved = store.configs().associateBy { it.packageName }
         for ((pkg, fallback) in apps) {
@@ -86,6 +89,25 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun shortcutAudit() {
+        text("Pinned shortcut audit", 18f)
+        text("Use the Essentials shortcut to start protection. The direct app icon opens the app without protection. Launcher positions and other apps’ icons are not visible here.")
+        try {
+            val pinned = getSystemService(ShortcutManager::class.java).pinnedShortcuts
+            for ((pkg, label) in apps) {
+                val shortcut = pinned.firstOrNull { it.id == pkg }
+                val intent = shortcut?.intent
+                val correct = intent?.component?.packageName == packageName &&
+                    intent.component?.className == ShutUpShortcutActivity::class.java.name &&
+                    intent.getStringExtra("package_name") == pkg
+                text("$label: " + when {
+                    shortcut == null -> "no pinned Essentials shortcut found"
+                    correct -> "pinned route targets protection"
+                    else -> "pinned route differs; refresh shortcuts"
+                })
+            }
+        } catch (e: Exception) { text("Shortcut audit unavailable: ${e.javaClass.simpleName}") }
+    }
     private fun shortcut(pkg: String, fallback: String): ShortcutInfo {
         val label = appLabel(pkg, fallback)
         val drawable = try { packageManager.getApplicationIcon(pkg) } catch (_: PackageManager.NameNotFoundException) { getDrawable(android.R.drawable.sym_def_app_icon)!! }
@@ -133,6 +155,3 @@ class MainActivity : Activity() {
     }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 }
-
-
-
