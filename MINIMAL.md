@@ -26,7 +26,13 @@ Restored accessibility settings do not prove that a service has bound again. Ver
 
 Before a phone test: capture launcher placement; preserve current signed APK/configuration; verify installed signer; arm independent timed recovery; use update-in-place; test authenticated opening, biometric challenge, quick reentry and native restoration; verify original settings and launcher layout. Restore session journal if needed. Do not call the financial functionality working based on a logged-out home screen.
 
-Build: .\gradlew.bat :app:assembleDebug :app:testDebugUnitTest
+Build: .\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
+
+## Releases and Obtainium
+
+Release APKs are built and signed locally with the same certificate as the installed fork (SHA256 147628cf…664d), then uploaded with `gh release create v<versionCode>-shutup app/build/outputs/apk/release/app-release.apk`. The keystore never goes to CI. Its backup is the Vaultwarden item "Android signing key - Essentials fork (debug.keystore)". GitHub Actions is disabled on this fork, so inherited upstream workflows never run.
+
+For each release, increment `versionCode` and set `versionName` to `<versionCode>-shutup`, matching tag `v<versionCode>-shutup`. Obtainium tracks https://github.com/colthreepv/essentials and must never track sameerasw/essentials: the official signer differs and an update would require uninstalling, losing rules, permissions and pinned shortcuts.
 
 ## Diagnostics and rehearsal
 

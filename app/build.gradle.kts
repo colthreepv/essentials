@@ -21,6 +21,8 @@ android {
             // Same certificate as the installed fork, so updates install in place.
             // The key stays on this machine (backup in Vaultwarden), never in CI.
             signingConfig = signingConfigs.getByName("debug")
+            // Single-user tool: keep run-as and debugger access for on-device diagnosis.
+            isDebuggable = true
         }
     }
 
