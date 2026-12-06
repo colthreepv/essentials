@@ -27,7 +27,6 @@ class DiagnosticsActivity : Activity() {
     private lateinit var content: LinearLayout
     private val store by lazy { ShutUpStore(this) }
     private val shizuku = ShizukuDiagnostics { runOnUiThread { if (!isFinishing) render() } }
-    private val apps = listOf("th.co.truemoney.wallet" to "TrueMoney", "com.shopee.th" to "Shopee")
     private val handler = Handler(Looper.getMainLooper())
     private var resultView: TextView? = null
     private val refreshResult = object : Runnable {
@@ -91,8 +90,13 @@ class DiagnosticsActivity : Activity() {
         button("Refresh diagnostics") { render() }
         line("10-second rehearsal", 18f)
         line("A rehearsal changes the selected settings and schedules a restore. It does not launch the app.")
-        for ((pkg, label) in apps) {
-            val config = runCatching { store.configs().firstOrNull { it.packageName == pkg } }.getOrNull()
+        val configs = store.configs()
+        if (configs.isEmpty()) line("Add an app on the main screen to rehearse its rule.")
+        for (config in configs) {
+            val pkg = config.packageName
+            val label = try {
+                packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+            } catch (_: PackageManager.NameNotFoundException) { pkg }
             val problem = readiness(config)
             if (problem != null) line("$label: $problem")
             val b = Button(this).apply {

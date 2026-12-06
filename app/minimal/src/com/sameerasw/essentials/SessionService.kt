@@ -5,6 +5,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.app.AppOpsManager
 import android.content.*
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.*
 import android.provider.Settings
@@ -15,6 +16,7 @@ class SessionService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val policy = SessionPolicy()
     private lateinit var store: ShutUpStore
+    private var notificationStarted = false
     private var running = false
     private var queryCount = 0
     // Foreground app tracked across polls, so each poll reads only new usage events.
@@ -22,6 +24,16 @@ class SessionService : Service() {
     private var foregroundTime = Long.MIN_VALUE
     private var queriedUntil = 0L
     private var pendingLaunch: Runnable? = null
+
+    private data class PreparedRequest(
+        val target: String,
+        val rehearsal: Boolean,
+        val launch: Intent,
+        val desired: Map<String, String>,
+        val original: Map<String, String>,
+        val transport: Map<String, String>,
+    )
+
     companion object {
         fun begin(context: Context, packageName: String) {
             context.startForegroundService(Intent(context, SessionService::class.java).putExtra("target", packageName))
@@ -40,41 +52,67 @@ class SessionService : Service() {
     override fun onCreate() { super.onCreate(); store = ShutUpStore(this) }
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startNotification()
+        if (!notificationStarted) {
+            startNotification()
+            notificationStarted = true
+        }
+        val restore = intent?.action == "restore"
+        val request = if (intent != null && !restore) {
+            try {
+                val target = intent.getStringExtra("target")?.takeIf { it.isNotBlank() }
+                    ?: error("No app selected for protection")
+                prepareRequest(target, intent.action == "rehearse")
+            } catch (e: Exception) {
+                Log.w("ShutUpSession", "Protection request rejected", e)
+                Toast.makeText(this, e.message ?: "Unable to start protection", Toast.LENGTH_LONG).show()
+                return continueSession(startId)
+            }
+        } else null
+
         try {
-            if (intent?.action == "restore") {
+            if (restore) {
                 pendingLaunch?.let(handler::removeCallbacks)
                 pendingLaunch = null
                 if (store.rehearsalToken() != null) store.testResult("CANCELLED: manual restoration")
                 restoreSettings(); stopSelf(); return START_NOT_STICKY
             }
-            val target = intent?.getStringExtra("target")
-            if (target != null && store.rehearsalToken() != null) {
-                Toast.makeText(this, "Wait for the rehearsal to finish", Toast.LENGTH_LONG).show()
-                return START_STICKY
-            }
-            if (target != null && intent.action == "rehearse" && store.snapshot().isNotEmpty()) {
-                Toast.makeText(this, "Restore the active session before rehearsing", Toast.LENGTH_LONG).show()
-                return START_STICKY
-            }
-            if (target != null) prepareAndLaunch(target, intent.action == "rehearse")
-            if (store.rehearsalToken() != null) return START_STICKY
-            if (store.snapshot().isEmpty()) { stopSelf(); return START_NOT_STICKY }
-            if (!running) { running = true; handler.postDelayed(poll, 1000) }
+            if (request != null) prepareAndLaunch(request)
         } catch (e: Exception) {
             Log.e("ShutUpSession", "Session failed", e)
             Toast.makeText(this, e.message ?: "Unable to start protection", Toast.LENGTH_LONG).show()
             // The durable journal is kept if rollback cannot complete.
             runCatching { restoreSettings() }.onFailure { Log.e("ShutUpSession", "Rollback pending", it) }
             stopSelf()
+            return START_STICKY
         }
+        return continueSession(startId)
+    }
+
+    private fun continueSession(startId: Int): Int {
+        if (running) return START_STICKY
+        val hasJournal = try {
+            if (store.rehearsalToken() != null) return START_STICKY
+            store.snapshot().isNotEmpty() || store.sessionTransportSnapshot().isNotEmpty()
+        } catch (e: Exception) {
+            Log.e("ShutUpSession", "Could not inspect recovery journal", e)
+            return START_STICKY
+        }
+        if (!hasJournal) {
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        running = true
+        handler.postDelayed(poll, 1000)
         return START_STICKY
     }
-    private fun prepareAndLaunch(target: String, rehearsal: Boolean = false) {
-        var armedToken: String? = null
-        pendingLaunch?.let(handler::removeCallbacks)
-        pendingLaunch = null
-        policy.shouldRestore(false, SystemClock.elapsedRealtime())
+
+    private fun prepareRequest(target: String, rehearsal: Boolean): PreparedRequest {
+        check(store.rehearsalToken() == null) { "Wait for the rehearsal to finish" }
+        val snapshot = store.snapshot()
+        val savedTransport = store.sessionTransportSnapshot()
+        if (rehearsal) {
+            check(snapshot.isEmpty() && savedTransport.isEmpty()) { "Restore the active session before rehearsing" }
+        }
         check(checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED) {
             "Grant Write Secure Settings via ADB first"
         }
@@ -84,7 +122,6 @@ class SessionService : Service() {
         check(!config.disableUsbDebugging && !config.disableWirelessDebugging) {
             "This build preserves ADB; turn off USB/wireless disabling in the rule"
         }
-        val launch = packageManager.getLaunchIntentForPackage(target) ?: error("App is not installed")
         val desired = linkedMapOf<String, String>()
         if (config.disableDevOptions) desired["global:development_settings_enabled"] = "0"
         if (config.disableAccessibility) {
@@ -92,45 +129,55 @@ class SessionService : Service() {
             desired["secure:accessibility_enabled"] = "0"
         }
         check(desired.isNotEmpty()) { "Select a setting to disable" }
-        if (rehearsal) {
-            check(store.snapshot().isEmpty()) { "Restore the active session before rehearsing" }
-            check(RehearsalRecovery.canSchedule(this)) { "Allow exact alarms before a rehearsal" }
-            check(getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Enable session notifications before rehearsing" }
+        val launch = packageManager.getLaunchIntentForPackage(target) ?: error("Cannot launch $target")
+        val activity = packageManager.getActivityInfo(checkNotNull(launch.component), 0)
+        val launchPermission = activity.permission
+        check(activity.applicationInfo.uid == applicationInfo.uid ||
+            (activity.exported && (launchPermission == null || checkSelfPermission(launchPermission) == PackageManager.PERMISSION_GRANTED))) {
+            "Cannot launch $target"
         }
+        check((activity.applicationInfo.flags and ApplicationInfo.FLAG_SUSPENDED) == 0) { "$target is suspended" }
         check(RehearsalRecovery.canSchedule(this)) { "Allow exact alarms for independent recovery" }
         check(android.os.Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) { "Allow session notifications for recovery controls" }
         check(getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Enable session notifications" }
         val candidates = desired.keys.associateWith { read(it) ?: error("Cannot read $it") }
-        val original = SnapshotPlan.merge(store.snapshot(), candidates)
-        // Write-ahead journal: process death after this point still leaves recovery data.
-        store.saveSnapshot(original, target)
-        val sessionTransport = listOf("global:adb_enabled", "global:adb_wifi_enabled").associateWith {
+        val original = SnapshotPlan.merge(snapshot, candidates)
+        val transport = SessionTransportPlan.allowedKeys.associateWith {
             read(it) ?: error("Cannot back up debugging state")
         }
-        store.saveSessionTransport(sessionTransport)
-        if (!rehearsal) SessionDeadlineReceiver.arm(this)
-        if (rehearsal) {
+        SessionTransportPlan.normalize(savedTransport)
+        return PreparedRequest(target, rehearsal, launch, desired, original, transport)
+    }
+
+    private fun prepareAndLaunch(request: PreparedRequest) {
+        pendingLaunch?.let(handler::removeCallbacks)
+        pendingLaunch = null
+        policy.shouldRestore(false, SystemClock.elapsedRealtime())
+        // Write-ahead journal: process death after this point still leaves recovery data.
+        store.saveSnapshot(request.original, request.target)
+        store.saveSessionTransport(request.transport)
+        val rehearsalToken = if (request.rehearsal) {
             val token = java.util.UUID.randomUUID().toString()
-            armedToken = token
-            val transport = listOf("global:adb_enabled", "global:adb_wifi_enabled").associateWith {
-                read(it) ?: error("Cannot back up debugging state")
-            }
-            store.armRehearsal(token, transport)
+            store.armRehearsal(token, request.transport)
             RehearsalRecovery.arm(this, token)
+            token
+        } else {
+            SessionDeadlineReceiver.arm(this)
+            null
         }
-        desired.forEach { (key, value) -> write(key, value); check(read(key) == value) { "Failed to apply $key" } }
-        if (rehearsal) {
+        request.desired.forEach { (key, value) -> write(key, value); check(read(key) == value) { "Failed to apply $key" } }
+        if (rehearsalToken != null) {
             store.markRehearsalApplied()
-            handler.postDelayed({ if (RecoveryIdentity.matches(store.rehearsalToken(), armedToken)) {
+            handler.postDelayed({ if (RecoveryIdentity.matches(store.rehearsalToken(), rehearsalToken)) {
                 runCatching { SettingsRecovery.restore(this, "handler-fallback"); stopSelf() }.onFailure { Log.e("ShutUpSession", "Rehearsal recovery pending", it) }
             } }, 15_000)
             return
         }
-        Log.i("ShutUpSession", "Prepared target=$target; launch after settings verification")
+        Log.i("ShutUpSession", "Prepared target=${request.target}; launch after settings verification")
         // Service has been started from a visible activity. The delay allows settings observers to settle.
         val launchTask = Runnable {
             pendingLaunch = null
-            try { startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            try { startActivity(request.launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             catch (e: Exception) { Log.e("ShutUpSession", "Launch failed", e); runCatching { restoreSettings() }; stopSelf() }
         }
         pendingLaunch = launchTask

@@ -12,15 +12,27 @@ android {
         minSdk = 26
         targetSdk = 37
         // Obtainium compares this name with the GitHub release tag v<versionCode>-shutup.
-        versionCode = 74
-        versionName = "74-shutup"
+        versionCode = 75
+        versionName = "75-shutup"
+    }
+
+    signingConfigs {
+        create("forkRelease") {
+            // Use the recovered fork key explicitly: AGP's generated debug key can live
+            // under XDG_CONFIG_HOME instead of ~/.android on Linux.
+            storeFile = file(System.getenv("ESSENTIALS_KEYSTORE")
+                ?: "${System.getProperty("user.home")}/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
         getByName("release") {
             // Same certificate as the installed fork, so updates install in place.
             // The key stays on this machine (backup in Vaultwarden), never in CI.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("forkRelease")
             // Single-user tool: keep run-as and debugger access for on-device diagnosis.
             isDebuggable = true
         }
@@ -60,4 +72,5 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20250517")
 }

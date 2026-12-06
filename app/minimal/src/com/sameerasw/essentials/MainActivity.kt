@@ -3,6 +3,8 @@ package com.sameerasw.essentials
 import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
+import android.app.AlertDialog
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
@@ -13,9 +15,13 @@ import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.Process
+import android.net.Uri
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -23,9 +29,27 @@ import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
-    private val apps = listOf("th.co.truemoney.wallet" to "TrueMoney", "com.shopee.th" to "Shopee")
     private lateinit var content: LinearLayout
     private val store by lazy { ShutUpStore(this) }
+    private var appPicker: AlertDialog? = null
+    private var appLoader: Thread? = null
+    private var restorePicker = false
+    private var pickerSearch = ""
+    private var pickerPackage = ""
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("app_picker_open", appPicker?.isShowing == true)
+        outState.putString("app_picker_search", pickerSearch)
+        outState.putString("app_picker_package", pickerPackage)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroy() {
+        appLoader?.interrupt()
+        appPicker?.dismiss()
+        appPicker = null
+        super.onDestroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,12 +59,15 @@ class MainActivity : Activity() {
             setPadding(padding, padding, padding, padding)
         }
         setContentView(ScrollView(this).apply { addView(content) })
+        restorePicker = savedInstanceState?.getBoolean("app_picker_open") == true
+        pickerSearch = savedInstanceState?.getString("app_picker_search") ?: ""
+        pickerPackage = savedInstanceState?.getString("app_picker_package") ?: ""
     }
 
     override fun onResume() {
         super.onResume()
         render()
-
+        if (restorePicker) { restorePicker = false; showAppPicker() }
     }
 
     private fun render() {
@@ -62,12 +89,16 @@ class MainActivity : Activity() {
         }
         button("Diagnostics and rehearsal") { startActivity(Intent(this, DiagnosticsActivity::class.java)) }
         button("Refresh shortcuts") { publishShortcuts(); render() }
-        shortcutAudit()
+        val configs = store.configs()
+        shortcutAudit(configs)
         button("Restore now") { SessionService.restore(this) }
-        val saved = store.configs().associateBy { it.packageName }
-        for ((pkg, fallback) in apps) {
-            var config = saved[pkg] ?: ProtectedApp(pkg, isEnabled = false)
-            text("\n${appLabel(pkg, fallback)} ($pkg)", 18f)
+        text("Protected apps", 18f)
+        button("Add app") { showAppPicker() }
+        if (configs.isEmpty()) text("No protected apps yet. Add an app to create a rule.")
+        for (savedConfig in configs) {
+            var config = savedConfig
+            val pkg = config.packageName
+            text("\n${appLabel(pkg, pkg)} ($pkg)", 18f)
             fun toggle(label: String, checked: Boolean, update: (Boolean) -> ProtectedApp) {
                 content.addView(Switch(this).apply {
                     text = label
@@ -89,16 +120,20 @@ class MainActivity : Activity() {
                     render()
                 }
             }
-            button("Pin shortcut") { pinShortcut(pkg, fallback) }
+            button("Pin shortcut") { pinShortcut(pkg) }
+            button("Remove app") { confirmRemoval(pkg) }
         }
     }
 
-    private fun shortcutAudit() {
+    private fun shortcutAudit(configs: List<ProtectedApp>) {
         text("Pinned shortcut audit", 18f)
         text("Use the Essentials shortcut to start protection. The direct app icon opens the app without protection. Launcher positions and other apps’ icons are not visible here.")
         try {
             val pinned = getSystemService(ShortcutManager::class.java).pinnedShortcuts
-            for ((pkg, label) in apps) {
+            if (configs.isEmpty()) text("No configured apps to audit.")
+            for (config in configs) {
+                val pkg = config.packageName
+                val label = appLabel(pkg, pkg)
                 val shortcut = pinned.firstOrNull { it.id == pkg }
                 val intent = shortcut?.intent
                 val correct = intent?.component?.packageName == packageName &&
@@ -106,6 +141,7 @@ class MainActivity : Activity() {
                     intent.getStringExtra("package_name") == pkg
                 text("$label: " + when {
                     shortcut == null -> "no pinned Essentials shortcut found"
+                    !shortcut.isEnabled -> "pinned shortcut disabled; refresh shortcuts"
                     correct -> "pinned route targets protection"
                     else -> "pinned route differs; refresh shortcuts"
                 })
@@ -127,27 +163,176 @@ class MainActivity : Activity() {
     private fun publishShortcuts() {
         val manager = getSystemService(ShortcutManager::class.java)
         try {
-            val shortcuts = apps.map { (pkg, label) -> shortcut(pkg, label) }
-            manager.dynamicShortcuts = shortcuts
-            manager.updateShortcuts(shortcuts)
+            val configs = store.configs()
+            val ids = configs.map { it.packageName }.toSet()
+            val pinned = manager.pinnedShortcuts
+            val obsolete = pinned.filter {
+                it.id !in ids && it.intent?.component?.className == ShutUpShortcutActivity::class.java.name
+            }.map { it.id }
+            if (obsolete.isNotEmpty()) manager.disableShortcuts(obsolete, "App rule removed")
+            val configuredPinned = pinned.filter { it.id in ids }.map { it.id }
+            if (configuredPinned.isNotEmpty()) {
+                manager.enableShortcuts(configuredPinned)
+                if (!manager.updateShortcuts(configuredPinned.map { shortcut(it, it) })) {
+                    toast("Could not refresh pinned shortcuts")
+                    return
+                }
+            }
+            val dynamic = configs.filter { it.isEnabled && canLaunch(it.packageName) }
+                .take(manager.maxShortcutCountPerActivity)
+                .map { shortcut(it.packageName, it.packageName) }
+            if (!manager.setDynamicShortcuts(dynamic)) {
+                toast("Pinned shortcuts refreshed; dynamic shortcuts could not be updated")
+                return
+            }
+            toast("Shortcuts refreshed (${dynamic.size} dynamic, ${configuredPinned.size} pinned)")
         } catch (_: RuntimeException) {
             toast("Could not update shortcuts")
         }
     }
 
-    private fun pinShortcut(pkg: String, label: String) {
+    private fun pinShortcut(pkg: String) {
+        if (!canLaunch(pkg)) { toast("App is unavailable or has no launcher activity"); return }
         val manager = getSystemService(ShortcutManager::class.java)
         if (!manager.isRequestPinShortcutSupported) {
             toast("Your launcher does not support pinned shortcuts")
             return
         }
         try {
-            if (!manager.requestPinShortcut(shortcut(pkg, label), null)) toast("Could not request shortcut")
+            if (manager.pinnedShortcuts.any { it.id == pkg }) manager.enableShortcuts(listOf(pkg))
+            val callback = PendingIntent.getBroadcast(this, 0,
+                Intent(this, ShortcutPinnedReceiver::class.java)
+                    .setData(Uri.parse("essentials://shortcut/$pkg")).putExtra("package_name", pkg),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            if (manager.requestPinShortcut(shortcut(pkg, pkg), callback.intentSender)) toast("Shortcut request sent to launcher")
+            else toast("Could not request shortcut")
         } catch (_: RuntimeException) { toast("Could not request shortcut") }
     }
 
+    private fun confirmRemoval(pkg: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Remove ${appLabel(pkg, pkg)}?")
+            .setMessage("Remove the protection rule for $pkg? An active session can still restore its settings.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove") { _, _ ->
+                try {
+                    store.removeConfig(pkg)
+                    try {
+                        val manager = getSystemService(ShortcutManager::class.java)
+                        manager.disableShortcuts(listOf(pkg), "App rule removed")
+                    } catch (_: RuntimeException) { toast("Rule removed; shortcut could not be disabled") }
+                    render()
+                } catch (_: RuntimeException) { toast("Could not remove app rule") }
+            }.show()
+    }
+
+    private fun addApp(packageName: String): Boolean {
+        val pkg = packageName.trim()
+        if (!pkg.matches(Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+"))) {
+            toast("Enter a valid package name")
+            return false
+        }
+        if (store.configs().any { it.packageName == pkg }) {
+            toast("This app already has a rule")
+            return false
+        }
+        return try {
+            store.saveConfig(ProtectedApp(pkg, isEnabled = true, disableDevOptions = true,
+                disableAccessibility = false, disableUsbDebugging = false, disableWirelessDebugging = false))
+            try {
+                val manager = getSystemService(ShortcutManager::class.java)
+                if (manager.pinnedShortcuts.any { it.id == pkg && !it.isEnabled }) {
+                    manager.enableShortcuts(listOf(pkg))
+                }
+                toast("App added")
+            } catch (_: RuntimeException) {
+                toast("App added; refresh shortcuts to re-enable its pinned shortcut")
+            }
+            render()
+            true
+        } catch (_: RuntimeException) {
+            toast("Could not save app rule")
+            false
+        }
+    }
+
+    private fun showAppPicker() {
+        if (appPicker?.isShowing == true) return
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val padding = (16 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding, padding, padding)
+        }
+        val search = EditText(this).apply { hint = "Search installed apps"; setSingleLine(); setText(pickerSearch) }
+        val manual = EditText(this).apply { hint = "Package name, e.g. com.example.app"; setSingleLine(); setText(pickerPackage) }
+        fun trackInput(view: EditText, update: (String) -> Unit) {
+            view.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { update(s.toString()) }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        trackInput(search) { pickerSearch = it }
+        trackInput(manual) { pickerPackage = it }
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply { addView(results) }
+        layout.addView(search)
+        layout.addView(manual)
+        val add = Button(this).apply { text = "Add package" }
+        layout.addView(add)
+        layout.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            (300 * resources.displayMetrics.density).toInt()))
+        val dialog = AlertDialog.Builder(this).setTitle("Add protected app").setView(layout)
+            .setNegativeButton("Close", null).create()
+        appPicker = dialog
+        dialog.setOnDismissListener {
+            appLoader?.interrupt()
+            appLoader = null
+            if (appPicker === dialog) appPicker = null
+            pickerSearch = ""
+            pickerPackage = ""
+        }
+        add.setOnClickListener { if (addApp(manual.text.toString())) dialog.dismiss() }
+        val loading = TextView(this).apply { text = "Loading installed apps…" }
+        results.addView(loading)
+        dialog.show()
+        appLoader = Thread {
+            val apps = try {
+                val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentActivities(intent, 0)
+                    .distinctBy { it.activityInfo.packageName }
+                    .map { it.activityInfo.packageName to it.loadLabel(packageManager).toString().ifBlank { it.activityInfo.packageName } }
+                    .sortedBy { it.second.lowercase() }
+            } catch (_: RuntimeException) { emptyList() }
+            if (Thread.currentThread().isInterrupted) return@Thread
+            runOnUiThread {
+                if (!dialog.isShowing || isFinishing || isDestroyed) return@runOnUiThread
+                fun showResults(query: String) {
+                    results.removeAllViews()
+                    val matches = apps.filter { it.first.contains(query, true) || it.second.contains(query, true) }
+                    if (matches.isEmpty()) results.addView(TextView(this).apply { text = "No matching launchable apps. You can enter a package above." })
+                    for ((pkg, label) in matches) {
+                        results.addView(Button(this).apply {
+                            text = "$label\n$pkg"
+                            setOnClickListener { if (addApp(pkg)) dialog.dismiss() }
+                        })
+                    }
+                }
+                search.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { showResults(s.toString()) }
+                    override fun afterTextChanged(s: Editable?) {}
+                })
+                showResults(search.text.toString())
+            }
+        }.also { it.start() }
+    }
+
+    private fun canLaunch(pkg: String): Boolean = packageManager.getLaunchIntentForPackage(pkg) != null
+
     private fun appLabel(pkg: String, fallback: String): String = try {
-        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString().ifBlank { fallback }
     } catch (_: PackageManager.NameNotFoundException) { fallback }
 
     private fun text(value: String, size: Float = 14f) {

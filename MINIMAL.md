@@ -9,6 +9,9 @@ Package: com.sameerasw.essentials. MainActivity, the launcher aliases and ShutUp
 ## Current behaviour
 
 - Explicit per-app developer-options/accessibility rules and existing pinned shortcut IDs.
+- Any number of app rules can be added from a searchable list of installed launchable apps or by entering a package name. Each rule has independent Enabled, Disable developer options and Disable accessibility switches. New rules disable developer options only. Removing an app also disables its Essentials shortcut; re-adding the app re-enables it. Start protection through its pinned Essentials shortcut.
+- Existing saved rules and their options are loaded in place. The former TrueMoney/Shopee entries are offered, disabled, only when no rule preference exists; a saved empty list stays empty. Diagnostics and ten-second rehearsals use the configured list. Refresh shortcuts updates all configured pinned shortcuts separately from the launcher's limited dynamic shortcut list, so that limit does not restrict configured or pinned apps.
+- Dynamic shortcuts include enabled, launchable rules only. Unavailable apps can retain a saved rule but cannot be pinned until they are launchable. Removed rules are checked again when a pending launcher pin request completes. Invalid or stale launch requests are rejected before changing the current protected session.
 - Durable write-ahead settings snapshot and a separate preserve-first transport journal for the original ADB/USB and wireless-debugging flags. The journal is retained until every value has been read back after recovery.
 - A foreground service runs only during a protected session, with a silent session notification and Restore now action.
 - Automatic restore requires an unlocked, continuous HOME visit for five seconds. Biometric UI and other apps do not trigger restore. Elsewhere use Restore now.
@@ -17,6 +20,8 @@ Package: com.sameerasw.essentials. MainActivity, the launcher aliases and ShutUp
 - No root or Shizuku is used for changing settings; the optional diagnostics can query a live Shizuku binder and report its shell/root UID. WRITE_SECURE_SETTINGS and Usage Access must be granted.
 
 ## Verification boundary
+
+Version 75 passes 29 JVM tests covering rule persistence/migration, arbitrary app counts, independent options, update ordering, removal, and the existing recovery policies. `:app:assembleRelease` and `:app:lintRelease` pass (lint retains warnings). The APK's package, version code and signing certificate were verified against v74. No Android device was connected for v75 UI, launcher or session acceptance tests. The device results below describe the earlier build.
 
 Twenty pure Kotlin policy/snapshot/identity/recovery-model tests pass. The debug APK was installed in place on a Xiaomi device running Android 16; its installed hash matched the local build and the rule preferences were unchanged. An actual ten-second rehearsal restored through the independent alarm. TrueMoney reached its authenticated wallet after fingerprint authentication, including a later cold start, with developer options and accessibility disabled and ADB enabled. Cached reopening and rapid re-entry also passed. Controlled HOME tests restored the original settings, cleared the journals and stopped the session notification. Existing TrueMoney and Shopee shortcuts retained their coordinates and were both exercised from the launcher.
 
@@ -31,6 +36,8 @@ Build: .\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
 ## Releases and Obtainium
 
 Release APKs are built and signed locally with the same certificate as the installed fork (SHA256 147628cf…664d), then uploaded with `gh release create v<versionCode>-shutup app/build/outputs/apk/release/app-release.apk`. The keystore never goes to CI. Its backup is the Vaultwarden item "Android signing key - Essentials fork (debug.keystore)". GitHub Actions is disabled on this fork, so inherited upstream workflows never run.
+
+Release signing reads `~/.android/debug.keystore` explicitly, or the path set in `ESSENTIALS_KEYSTORE`. This avoids using an unrelated debug key generated under Linux's XDG configuration directory. Verify the release APK with `apksigner verify --print-certs` before upload; the certificate SHA256 must be `147628cf91e2e64a373edd3466beab4d945194fa26e78fb413ffd4a3e5dd664d`.
 
 For each release, increment `versionCode` and set `versionName` to `<versionCode>-shutup`, matching tag `v<versionCode>-shutup`. Obtainium tracks https://github.com/colthreepv/essentials and must never track sameerasw/essentials: the official signer differs and an update would require uninstalling, losing rules, permissions and pinned shortcuts.
 
