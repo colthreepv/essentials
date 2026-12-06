@@ -11,8 +11,17 @@ android {
         applicationId = "com.sameerasw.essentials"
         minSdk = 26
         targetSdk = 37
-        versionCode = 73
-        versionName = "73-minimal"
+        // Obtainium compares this name with the GitHub release tag v<versionCode>-shutup.
+        versionCode = 74
+        versionName = "74-shutup"
+    }
+
+    buildTypes {
+        getByName("release") {
+            // Same certificate as the installed fork, so updates install in place.
+            // The key stays on this machine (backup in Vaultwarden), never in CI.
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     sourceSets {

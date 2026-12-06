@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Process
 import android.os.Handler
 import android.os.Looper
@@ -56,6 +57,10 @@ class DiagnosticsActivity : Activity() {
         line("Read-only checks. A granted permission does not guarantee the device will permit every operation.")
         checkLine("Write secure settings") { if (secure()) "granted" else "not granted" }
         checkLine("Usage access") { if (usageAccess()) "granted" else "not granted" }
+        checkLine("Battery optimization") {
+            if (batteryExempt()) "exempt" else "optimized; HOME restore can stall until the 30-minute deadline"
+        }
+        button("Open battery optimization list") { open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
         checkLine("Recent usage feed (last hour)") { usageFeed() }
         button("Open usage access settings") { open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
         checkLine("App notifications") { if (notifications()) "enabled" else "disabled or permission not granted" }
@@ -127,6 +132,7 @@ class DiagnosticsActivity : Activity() {
     }
 
     private fun secure() = checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+    private fun batteryExempt() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
     @Suppress("DEPRECATION")
     private fun usageAccess() = getSystemService(AppOpsManager::class.java).checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
     private fun notifications() = (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) && getSystemService(NotificationManager::class.java).areNotificationsEnabled()

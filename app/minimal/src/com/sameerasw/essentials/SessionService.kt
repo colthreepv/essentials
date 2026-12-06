@@ -17,6 +17,10 @@ class SessionService : Service() {
     private lateinit var store: ShutUpStore
     private var running = false
     private var queryCount = 0
+    // Foreground app tracked across polls, so each poll reads only new usage events.
+    private var foreground: String? = null
+    private var foregroundTime = Long.MIN_VALUE
+    private var queriedUntil = 0L
     private var pendingLaunch: Runnable? = null
     companion object {
         fun begin(context: Context, packageName: String) {
@@ -137,21 +141,22 @@ class SessionService : Service() {
             if (!running) return
             try {
                 val now = System.currentTimeMillis()
-                val events = (getSystemService(USAGE_STATS_SERVICE) as UsageStatsManager).queryEvents(now - 3_600_000, now)
-                var lastPackage: String? = null
-                var lastTime = Long.MIN_VALUE
+                // First poll looks back one hour; later polls overlap 5 s to catch late-delivered events.
+                val from = if (queriedUntil == 0L) now - 3_600_000 else queriedUntil - 5_000
+                val events = (getSystemService(USAGE_STATS_SERVICE) as UsageStatsManager).queryEvents(from, now)
+                queriedUntil = now
                 var count = 0
                 val event = UsageEvents.Event()
                 while (events != null && events.hasNextEvent()) {
                     events.getNextEvent(event); count++
-                    if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.timeStamp >= lastTime) {
-                        lastTime = event.timeStamp; lastPackage = event.packageName
+                    if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.timeStamp >= foregroundTime) {
+                        foregroundTime = event.timeStamp; foreground = event.packageName
                     }
                 }
                 val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
                 val locked = (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
-                if (++queryCount % 4 == 0) Log.d("ShutUpSession", "events=$count foreground=$lastPackage home=$home locked=$locked target=${store.target()}")
-                if (policy.shouldRestore(!locked && home != null && lastPackage == home, SystemClock.elapsedRealtime())) {
+                if (++queryCount % 4 == 0) Log.d("ShutUpSession", "events=$count foreground=$foreground home=$home locked=$locked target=${store.target()}")
+                if (policy.shouldRestore(!locked && home != null && foreground == home, SystemClock.elapsedRealtime())) {
                     restoreSettings(); stopSelf(); return
                 }
             } catch (e: Exception) { Log.e("ShutUpSession", "Polling/restore failed; journal retained", e) }

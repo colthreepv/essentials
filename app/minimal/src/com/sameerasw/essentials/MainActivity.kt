@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Icon
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.view.ViewGroup
@@ -53,6 +54,8 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         val usage = ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
         text("Usage access: ${if (usage) "granted" else "not granted"}")
+        val batteryExempt = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        text("Battery optimization: ${if (batteryExempt) "exempt" else "optimized — HOME restore may stall; exempt this app in Diagnostics"}")
         button("Open usage access settings") {
             try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
             catch (_: Exception) { toast("Unable to open usage access settings") }

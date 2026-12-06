@@ -15,8 +15,8 @@ class ShutUpStore(context: Context) {
         val array = JSONArray(raw)
         return (0 until array.length()).map { i -> array.getJSONObject(i).let {
             ProtectedApp(it.getString("packageName"), it.optBoolean("isEnabled", true),
-                it.optBoolean("disableDevOptions", true), it.optBoolean("disableAccessibility", false),
-                it.optBoolean("disableUsbDebugging", true), it.optBoolean("disableWirelessDebugging", true))
+                it.optBoolean("disableDevOptions", true), it.optBoolean("disableAccessibility", true),
+                it.optBoolean("disableUsbDebugging", false), it.optBoolean("disableWirelessDebugging", false))
         } }
     }
     fun saveConfig(config: ProtectedApp) {
