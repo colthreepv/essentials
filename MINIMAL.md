@@ -4,7 +4,7 @@ This build includes only app/minimal. Upstream source remains as reference but i
 
 ## Compatibility
 
-Package: com.sameerasw.essentials. MainActivity, the launcher aliases and ShutUpShortcutActivity retain their component names. Existing essentials_prefs and shut_up_selected_apps are read in place. The local debug signing certificate matches our November 10 fork (SHA256 147628cf91e2e64a373edd3466beab4d945194fa26e78fb413ffd4a3e5dd664d). A compatible in-place update is intended, but launcher positions and permission state must still be recorded and checked before/after actual installation. No uninstall is required for that compatible local fork; official builds have a different signer.
+Package: com.sameerasw.essentials. MainActivity, the launcher aliases and ShutUpShortcutActivity retain their component names. Existing essentials_prefs and shut_up_selected_apps are read in place. The recovered signing certificate matches the installed fork (SHA256 147628cf91e2e64a373edd3466beab4d945194fa26e78fb413ffd4a3e5dd664d). A compatible in-place update is intended, but launcher positions and permission state must still be recorded and checked before/after actual installation. No uninstall is required for that compatible local fork; official builds have a different signer.
 
 ## Current behaviour
 
@@ -13,13 +13,29 @@ Package: com.sameerasw.essentials. MainActivity, the launcher aliases and ShutUp
 - Existing saved rules and their options are loaded in place. The former TrueMoney/Shopee entries are offered, disabled, only when no rule preference exists; a saved empty list stays empty. Diagnostics and ten-second rehearsals use the configured list. Refresh shortcuts updates all configured pinned shortcuts separately from the launcher's limited dynamic shortcut list, so that limit does not restrict configured or pinned apps.
 - Dynamic shortcuts include enabled, launchable rules only. Unavailable apps can retain a saved rule but cannot be pinned until they are launchable. Removed rules are checked again when a pending launcher pin request completes. Invalid or stale launch requests are rejected before changing the current protected session.
 - Durable write-ahead settings snapshot and a separate preserve-first transport journal for the original ADB/USB and wireless-debugging flags. The journal is retained until every value has been read back after recovery.
-- A foreground service runs only during a protected session, with a silent session notification and Restore now action.
+- A foreground service runs during protection or rehearsal, with a silent session notification and Restore now action.
 - Automatic restore requires an unlocked, continuous HOME visit for five seconds. Biometric UI and other apps do not trigger restore. Elsewhere use Restore now.
 - A normal session also has an independent 30-minute deadline, armed before settings change and preserved across re-entry. It restores settings if HOME is never observed and retries a failed restore three times in total, one minute apart, while retaining the journal. Reboot recovery also restores after the post-unlock BOOT_COMPLETED broadcast. The deadline uses an exact alarm, so exact-alarm permission is required. If the alarm cannot be delivered, force-stop or vendor suppression can bypass the deadline and Restore now remains the manual path.
 - USB/wireless-debugging disabling rules are rejected, rather than risking the connection. The app never explicitly changes either debugging setting, but it now journals and restores their exact original values during every recovery. Vendor reactions to switching developer options still require physical-device testing.
 - No root or Shizuku is used for changing settings; the optional diagnostics can query a live Shizuku binder and report its shell/root UID. WRITE_SECURE_SETTINGS and Usage Access must be granted.
 
+## Version 76
+
+Main and Diagnostics follow the system light or dark theme. The screens account for system bars, cutouts and the keyboard. Diagnostics separates the configured services, Android's runtime report and each package's stopped flag. An unavailable flag is unknown. A stored rehearsal result describes a past settings check. Even a runtime report cannot confirm that autofill works in a particular form.
+
+Protection still hides accessibility for rules that select it. Rapid re-entry keeps the first settings snapshot and the original deadline. Once the deadline expires or recovery starts, use **Restore now** before another protected launch. The delayed launch checks the session token and time again.
+
+### Manual Bitwarden recovery
+
+1. Finish protection or rehearsal first. Tap **Ripristina Bitwarden** on the main screen to enable Bitwarden accessibility, even if it was previously off. The button requires Write Secure Settings and exact alarms.
+2. If Android marks Bitwarden as stopped, the tap opens Bitwarden. Return to Essentials to continue once. If it is still stopped, open Bitwarden yourself and retry. The repair never opens Xiaomi settings.
+3. Check the result on Main or in Diagnostics. A degraded result means the settings were verified but runtime availability remains uncertain. Test autofill in the intended app.
+
+This is a manual, one-shot operation. It runs a short foreground service, arms a ten-second recovery alarm and journals the exact component. If already configured, Bitwarden is removed for about 750 ms. Essentials merges it into the current service list, enables the accessibility master switch and checks the settings. Other services retain their current entries. Android may delay or cancel alarms. If repair is interrupted, tap **Ripristina Bitwarden** or **Restore now** to finish the pending addition before protecting another app. Explicit retry clears an obsolete journal if the service disappeared or changed. Recovery does not guarantee that Xiaomi will bind the service or skip a vendor countdown.
+
 ## Verification boundary
+
+Version 76 passed 38 JVM tests, release assembly and release lint (warnings remain). The signed, debuggable APK was exercised on an Android 14 emulator. Main and Diagnostics had 44 px of bottom clearance in light and dark mode under both gesture and three-button navigation. Synthetic accessibility services exercised repair, preservation of unrelated entries, interrupted-journal retry and missing-component cleanup. After an interrupted repair was retried, a pinned Calendar shortcut hid accessibility and Restore now restored the exact service list and master flag. Both synthetic services bound again. The process-kill attempt missed the removal window. Alarm survival after process death, older Android versions, Android 15+ edge-to-edge behavior, Xiaomi prompts and actual Bitwarden autofill still need device verification.
 
 Version 75 passes 29 JVM tests covering rule persistence/migration, arbitrary app counts, independent options, update ordering, removal, and the existing recovery policies. `:app:assembleRelease` and `:app:lintRelease` pass (lint retains warnings). The APK's package, version code and signing certificate were verified against v74. No Android device was connected for v75 UI, launcher or session acceptance tests. The device results below describe the earlier build.
 
@@ -35,9 +51,9 @@ Build: .\gradlew.bat :app:testDebugUnitTest :app:assembleRelease
 
 ## Releases and Obtainium
 
-Release APKs are built and signed locally with the same certificate as the installed fork (SHA256 147628cf…664d), then uploaded with `gh release create v<versionCode>-shutup app/build/outputs/apk/release/app-release.apk`. The keystore never goes to CI. Its backup is the Vaultwarden item "Android signing key - Essentials fork (debug.keystore)". GitHub Actions is disabled on this fork, so inherited upstream workflows never run.
+Release APKs are built and signed locally with the same certificate as the installed fork, then uploaded as `essentials-shutup-<versionCode>.apk`. Keep signing material local. GitHub Actions is disabled on this fork, so inherited upstream workflows never run.
 
-Release signing reads `~/.android/debug.keystore` explicitly, or the path set in `ESSENTIALS_KEYSTORE`. This avoids using an unrelated debug key generated under Linux's XDG configuration directory. Verify the release APK with `apksigner verify --print-certs` before upload; the certificate SHA256 must be `147628cf91e2e64a373edd3466beab4d945194fa26e78fb413ffd4a3e5dd664d`.
+Set `ESSENTIALS_KEYSTORE` to the recovered fork keystore before building a release. The generated local debug key can differ. Verify the release APK with `apksigner verify --print-certs` before upload; the certificate SHA256 must be `147628cf91e2e64a373edd3466beab4d945194fa26e78fb413ffd4a3e5dd664d`.
 
 For each release, increment `versionCode` and set `versionName` to `<versionCode>-shutup`, matching tag `v<versionCode>-shutup`. Obtainium tracks https://github.com/colthreepv/essentials and must never track sameerasw/essentials: the official signer differs and an update would require uninstalling, losing rules, permissions and pinned shortcuts.
 

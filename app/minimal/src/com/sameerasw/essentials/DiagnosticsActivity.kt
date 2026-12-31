@@ -31,7 +31,7 @@ class DiagnosticsActivity : Activity() {
     private var resultView: TextView? = null
     private val refreshResult = object : Runnable {
         override fun run() {
-            resultView?.text = "Last rehearsal: " + runCatching { store.lastTestResult() }.getOrDefault("unavailable")
+            resultView?.text = "Last rehearsal (HISTORICAL, settings-only): " + runCatching { store.lastTestResult() }.getOrDefault("unavailable")
             handler.postDelayed(this, 1000)
         }
     }
@@ -43,7 +43,7 @@ class DiagnosticsActivity : Activity() {
             val padding = (16 * resources.displayMetrics.density).toInt()
             setPadding(padding, padding, padding, padding)
         }
-        setContentView(ScrollView(this).apply { addView(content) })
+        setContentView(ScrollView(this).apply { addView(content); applySystemBarInsets() })
         shizuku.register()
     }
     override fun onResume() { super.onResume(); render(); handler.post(refreshResult) }
@@ -73,13 +73,16 @@ class DiagnosticsActivity : Activity() {
         checkLine("Developer options") { global(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) }
         checkLine("USB debugging") { global(Settings.Global.ADB_ENABLED) }
         checkLine("Wireless debugging") { global("adb_wifi_enabled") }
-        checkLine("Accessibility enabled") { Settings.Secure.getString(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED) ?: "unavailable" }
-        checkLine("Enabled accessibility service count") {
-            val raw = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            if (raw == null) "unavailable" else raw.split(':').count { it.isNotBlank() }.toString()
+        line("Accessibility snapshot", 18f)
+        checkLine("Last Bitwarden repair") { AccessibilityRepair.lastResult(this) }
+        line("Runtime list is an AOSP runtime/bound proxy; it does not prove autofill works. Package state may be unavailable due to visibility.")
+        val accessibility = AccessibilityHealth.read(this)
+        line("Accessibility enabled (setting): ${accessibility.enabled}")
+        for (row in accessibility.rows) {
+            line("${row.component}\n  configured: ${row.configured} / reported at runtime: ${row.runtime} / package stopped: ${row.stopped}")
         }
         checkLine("Pending recovery journal") { if (store.snapshot().isEmpty()) "none" else "present — restore before testing" }
-        resultView = TextView(this).apply { text = "Last rehearsal: ${store.lastTestResult()}" }
+        resultView = TextView(this).apply { text = "Last rehearsal (HISTORICAL, settings-only): ${runCatching { store.lastTestResult() }.getOrDefault("unavailable")}" }
         content.addView(resultView)
         checkLine("Exact alarm") { if (RehearsalRecovery.canSchedule(this)) "available" else "not available" }
         if (Build.VERSION.SDK_INT >= 31) button("Open exact alarm settings") {

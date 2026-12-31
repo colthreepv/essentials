@@ -16,6 +16,7 @@ class SessionService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val policy = SessionPolicy()
     private lateinit var store: ShutUpStore
+    private var repairing = false
     private var notificationStarted = false
     private var running = false
     private var queryCount = 0
@@ -41,6 +42,9 @@ class SessionService : Service() {
         fun rehearse(context: Context, packageName: String) {
             context.startForegroundService(Intent(context, SessionService::class.java).setAction("rehearse").putExtra("target", packageName))
         }
+        fun repairBitwarden(context: Context) {
+            context.startForegroundService(Intent(context, SessionService::class.java).setAction("repair-bitwarden"))
+        }
         fun restore(context: Context) {
             context.startForegroundService(Intent(context, SessionService::class.java).setAction("restore"))
         }
@@ -52,11 +56,31 @@ class SessionService : Service() {
     override fun onCreate() { super.onCreate(); store = ShutUpStore(this) }
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val repair = intent?.action == "repair-bitwarden"
         if (!notificationStarted) {
-            startNotification()
+            startNotification(repair)
             notificationStarted = true
         }
+        if (repairing) return START_NOT_STICKY
         val restore = intent?.action == "restore"
+        val repairPending = AccessibilityRepair.pending(this)
+        if (repair || (restore && repairPending)) {
+            if (running || pendingLaunch != null || store.rehearsalToken() != null) {
+                AccessibilityRepair.rejectActiveSession(this)
+                return START_STICKY
+            }
+            repairing = true
+            AccessibilityRepair(this).begin(handler) {
+                repairing = false
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
+        if (repairPending) {
+            Toast.makeText(this, "Tap Ripristina Bitwarden to complete the pending repair", Toast.LENGTH_LONG).show()
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         val request = if (intent != null && !restore) {
             try {
                 val target = intent.getStringExtra("target")?.takeIf { it.isNotBlank() }
@@ -150,25 +174,25 @@ class SessionService : Service() {
     }
 
     private fun prepareAndLaunch(request: PreparedRequest) {
+        // Receiver and service callbacks share the main looper. Reject before touching the journal.
+        val session = SessionDeadlineReceiver.state(this)
+        if (!request.rehearsal && !canLaunch(session)) return
         pendingLaunch?.let(handler::removeCallbacks)
         pendingLaunch = null
         policy.shouldRestore(false, SystemClock.elapsedRealtime())
         // Write-ahead journal: process death after this point still leaves recovery data.
         store.saveSnapshot(request.original, request.target)
         store.saveSessionTransport(request.transport)
-        val rehearsalToken = if (request.rehearsal) {
+        val launchToken = if (request.rehearsal) {
             val token = java.util.UUID.randomUUID().toString()
             store.armRehearsal(token, request.transport)
             RehearsalRecovery.arm(this, token)
             token
-        } else {
-            SessionDeadlineReceiver.arm(this)
-            null
-        }
+        } else SessionDeadlineReceiver.arm(this, session)
         request.desired.forEach { (key, value) -> write(key, value); check(read(key) == value) { "Failed to apply $key" } }
-        if (rehearsalToken != null) {
+        if (request.rehearsal) {
             store.markRehearsalApplied()
-            handler.postDelayed({ if (RecoveryIdentity.matches(store.rehearsalToken(), rehearsalToken)) {
+            handler.postDelayed({ if (RecoveryIdentity.matches(store.rehearsalToken(), launchToken)) {
                 runCatching { SettingsRecovery.restore(this, "handler-fallback"); stopSelf() }.onFailure { Log.e("ShutUpSession", "Rehearsal recovery pending", it) }
             } }, 15_000)
             return
@@ -177,12 +201,20 @@ class SessionService : Service() {
         // Service has been started from a visible activity. The delay allows settings observers to settle.
         val launchTask = Runnable {
             pendingLaunch = null
+            if (!canLaunch(SessionDeadlineReceiver.state(this), launchToken)) return@Runnable
             try { startActivity(request.launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             catch (e: Exception) { Log.e("ShutUpSession", "Launch failed", e); runCatching { restoreSettings() }; stopSelf() }
         }
         pendingLaunch = launchTask
         handler.postDelayed(launchTask, 800)
     }
+
+    private fun canLaunch(session: SessionDeadline, expectedToken: String? = null): Boolean {
+        if (session.permitsLaunch(SystemClock.elapsedRealtime(), expectedToken)) return true
+        Toast.makeText(this, "Session ended or recovery pending. Tap Restore now before trying again.", Toast.LENGTH_LONG).show()
+        return false
+    }
+
     private val poll = object : Runnable {
         override fun run() {
             if (!running) return
@@ -216,9 +248,16 @@ class SessionService : Service() {
         SettingsRecovery.restore(this)
         SessionDeadlineReceiver.cancel(this)
     }
-    private fun startNotification() {
+    private fun startNotification(repair: Boolean) {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("shutup_session", "Shut-Up session", NotificationManager.IMPORTANCE_LOW))
+        if (repair) {
+            val notification = Notification.Builder(this, "shutup_session")
+                .setSmallIcon(android.R.drawable.ic_lock_lock)
+                .setContentTitle("Ripristina Bitwarden").setOngoing(true).build()
+            startForeground(41, notification)
+            return
+        }
         val restore = PendingIntent.getService(this, 0, Intent(this, SessionService::class.java).setAction("restore"), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, "shutup_session").setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentTitle("Shut-Up session active").setContentText("HOME for 5 seconds to restore; maximum session 30 minutes")

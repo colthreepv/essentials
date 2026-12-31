@@ -34,3 +34,10 @@ object DeadlineRetryPlan {
 
     fun shouldRetry(attempt: Int): Boolean = attempt in 1 until MAX_ATTEMPTS
 }
+
+data class SessionDeadline(val token: String?, val elapsed: Long, val attempts: Int) {
+    fun permitsLaunch(now: Long, expectedToken: String? = null): Boolean {
+        if (attempts != 0 || (expectedToken != null && token != expectedToken)) return false
+        return token == null || now < elapsed
+    }
+}

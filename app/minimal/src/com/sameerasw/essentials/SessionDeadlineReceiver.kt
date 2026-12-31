@@ -41,8 +41,7 @@ class SessionDeadlineReceiver : BroadcastReceiver() {
             context.stopService(Intent(context, SessionService::class.java))
         } catch (e: Exception) {
             if (!DeadlineRetryPlan.shouldRetry(attempt)) {
-                // Keep the journal for manual recovery. Drop the exhausted alarm state so a later session can arm again.
-                clearState(prefs)
+                // Retain recovery ownership until manual restoration clears the journal.
                 Log.e("ShutUpSession", "Deadline recovery failed after $attempt attempts; journal retained", e)
             } else {
                 Log.e("ShutUpSession", "Deadline recovery incomplete; retry $attempt/${DeadlineRetryPlan.MAX_ATTEMPTS}", e)
@@ -70,30 +69,26 @@ class SessionDeadlineReceiver : BroadcastReceiver() {
             prefs.edit().remove(KEY).remove(DEADLINE_ELAPSED).remove(ATTEMPTS).commit()
         }
 
-        fun arm(context: Context) {
+        fun state(context: Context): SessionDeadline {
             val prefs = context.getSharedPreferences("essentials_prefs", Context.MODE_PRIVATE)
-            val existing = prefs.getString(KEY, null)
-            val attempts = prefs.getInt(ATTEMPTS, 0)
-            // A retry owns recovery. Re-arm defensively in case the previous retry alarm could not be scheduled.
-            if (existing != null && attempts in 1 until DeadlineRetryPlan.MAX_ATTEMPTS) {
-                schedule(context, existing, SystemClock.elapsedRealtime() + 1_000L)
-                return
-            }
+            return SessionDeadline(prefs.getString(KEY, null), prefs.getLong(DEADLINE_ELAPSED, 0L),
+                prefs.getInt(ATTEMPTS, 0))
+        }
+
+        fun arm(context: Context, session: SessionDeadline): String {
             check(RehearsalRecovery.canSchedule(context)) { "Allow exact alarms for bounded recovery" }
-            if (existing != null && attempts == 0) {
-                // Re-entry preserves the original 30-minute deadline.
-                val deadline = prefs.getLong(DEADLINE_ELAPSED, 0L)
-                val now = SystemClock.elapsedRealtime()
-                val trigger = if (deadline <= 0L) now + MAX_DURATION_MS else maxOf(deadline, now + 1_000L)
-                schedule(context, existing, trigger)
-                return
+            if (session.token != null) {
+                schedule(context, session.token, session.elapsed)
+                return session.token
             }
+            val prefs = context.getSharedPreferences("essentials_prefs", Context.MODE_PRIVATE)
             val token = java.util.UUID.randomUUID().toString()
             val deadline = SystemClock.elapsedRealtime() + MAX_DURATION_MS
             check(prefs.edit().putString(KEY, token).putLong(DEADLINE_ELAPSED, deadline)
                 .putInt(ATTEMPTS, 0).commit())
             try {
                 schedule(context, token, deadline)
+                return token
             } catch (e: Exception) {
                 clearState(prefs)
                 throw e

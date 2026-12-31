@@ -49,6 +49,29 @@ class RecoveryModelTest {
         SessionTransportPlan.normalize(mapOf("global:some_other_setting" to "0"))
     }
 
+    @Test fun freshSessionCanStartButCannotCompleteAnOldLaunch() {
+        val fresh = SessionDeadline(null, 0L, 0)
+        assertTrue(fresh.permitsLaunch(50_000L))
+        assertFalse(fresh.permitsLaunch(50_800L, "old"))
+    }
+
+    @Test fun rapidReentryUsesOriginalCutoffEvenDuringLaunchDelay() {
+        val session = SessionDeadline("first", 30_000L, 0)
+        assertTrue(session.permitsLaunch(29_200L))
+        assertTrue(session.permitsLaunch(29_999L, "first"))
+        assertFalse(session.permitsLaunch(30_000L, "first"))
+        assertFalse(session.permitsLaunch(30_001L))
+        assertFalse(session.copy(token = "replacement").permitsLaunch(29_999L, "first"))
+    }
+
+    @Test fun recoveryOwnsSessionEvenWithTimeRemainingOrBudgetExhausted() {
+        val session = SessionDeadline("first", 60_000L, 1)
+        assertFalse(session.permitsLaunch(500L))
+        assertFalse(session.permitsLaunch(800L, "first"))
+        assertFalse(session.copy(attempts = DeadlineRetryPlan.MAX_ATTEMPTS).permitsLaunch(900L))
+        assertFalse(SessionDeadline("boot", 0L, 1).permitsLaunch(100L))
+    }
+
     @Test fun deadlineRetryBudgetIsFinite() {
         assertTrue(DeadlineRetryPlan.shouldRetry(1))
         assertTrue(DeadlineRetryPlan.shouldRetry(2))

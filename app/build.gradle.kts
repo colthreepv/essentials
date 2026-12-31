@@ -12,8 +12,8 @@ android {
         minSdk = 26
         targetSdk = 37
         // Obtainium compares this name with the GitHub release tag v<versionCode>-shutup.
-        versionCode = 75
-        versionName = "75-shutup"
+        versionCode = 76
+        versionName = "76-shutup"
     }
 
     signingConfigs {

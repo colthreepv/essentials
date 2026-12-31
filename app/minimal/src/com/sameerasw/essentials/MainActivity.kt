@@ -6,6 +6,7 @@ import android.app.AppOpsManager
 import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
@@ -36,11 +37,14 @@ class MainActivity : Activity() {
     private var restorePicker = false
     private var pickerSearch = ""
     private var pickerPackage = ""
+    private var repairOnResume = false
+    private var repairStatus: TextView? = null
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("app_picker_open", appPicker?.isShowing == true)
         outState.putString("app_picker_search", pickerSearch)
         outState.putString("app_picker_package", pickerPackage)
+        outState.putBoolean("repair_on_resume", repairOnResume)
         super.onSaveInstanceState(outState)
     }
 
@@ -58,21 +62,29 @@ class MainActivity : Activity() {
             val padding = (16 * resources.displayMetrics.density).toInt()
             setPadding(padding, padding, padding, padding)
         }
-        setContentView(ScrollView(this).apply { addView(content) })
+        setContentView(ScrollView(this).apply { addView(content); applySystemBarInsets() })
         restorePicker = savedInstanceState?.getBoolean("app_picker_open") == true
         pickerSearch = savedInstanceState?.getString("app_picker_search") ?: ""
         pickerPackage = savedInstanceState?.getString("app_picker_package") ?: ""
+        repairOnResume = savedInstanceState?.getBoolean("repair_on_resume") == true
     }
 
     override fun onResume() {
         super.onResume()
         render()
+        if (repairOnResume) {
+            repairOnResume = false
+            requestBitwardenRepair(fromTap = false)
+        }
         if (restorePicker) { restorePicker = false; showAppPicker() }
     }
 
     private fun render() {
         content.removeAllViews()
         text("Shut-Up!", 24f)
+        button("Ripristina Bitwarden") { requestBitwardenRepair(fromTap = true) }
+        repairStatus = TextView(this).apply { text = AccessibilityRepair.lastResult(this@MainActivity) }
+        content.addView(repairStatus)
         text("Session limit: 30 minutes. Requires notifications and exact alarms. Settings restore after a continuous 5-second HOME visit, the deadline, or a reboot.")
         val secure = checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
         text("Write secure settings: ${if (secure) "granted" else "not granted"}")
@@ -327,6 +339,42 @@ class MainActivity : Activity() {
                 showResults(search.text.toString())
             }
         }.also { it.start() }
+    }
+
+    private fun requestBitwardenRepair(fromTap: Boolean) {
+        try {
+            check(store.snapshot().isEmpty() && store.sessionTransportSnapshot().isEmpty() &&
+                store.rehearsalToken() == null && SessionDeadlineReceiver.state(this).token == null) {
+                "Restore the active protected session first"
+            }
+            val pkg = "com.x8bit.bitwarden"
+            // An orphaned journal must be recoverable even after Bitwarden is uninstalled.
+            val stopped = !AccessibilityRepair.pending(this) &&
+                packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_STOPPED != 0
+            if (stopped) {
+                check(fromTap) { "Bitwarden is still stopped. Open Bitwarden then retry." }
+                val launch = packageManager.getLaunchIntentForPackage(pkg) ?: error("Cannot open Bitwarden")
+                repairOnResume = true
+                startActivity(launch)
+                toast("Bitwarden was force-stopped. Return here to complete recovery.")
+                return
+            }
+            SessionService.repairBitwarden(this)
+            val status = repairStatus ?: return
+            status.text = "Ripristino Bitwarden…"
+            status.postDelayed(object : Runnable {
+                private var checks = 0
+                override fun run() {
+                    if (!status.isAttachedToWindow) return
+                    status.text = AccessibilityRepair.lastResult(this@MainActivity)
+                    if (++checks < 30) status.postDelayed(this, 500)
+                }
+            }, 500)
+        } catch (e: Exception) {
+            repairOnResume = false
+            repairStatus?.text = e.message ?: "Unable to repair Bitwarden"
+            toast(e.message ?: "Unable to repair Bitwarden")
+        }
     }
 
     private fun canLaunch(pkg: String): Boolean = packageManager.getLaunchIntentForPackage(pkg) != null

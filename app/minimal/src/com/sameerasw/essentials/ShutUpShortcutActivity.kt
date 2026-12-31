@@ -12,6 +12,7 @@ class ShutUpShortcutActivity : Activity() {
             text = "Preparing protection…"
             textSize = 18f
             gravity = Gravity.CENTER
+            applySystemBarInsets()
         })
         if (savedInstanceState == null) {
             val target = intent.getStringExtra("package_name")
